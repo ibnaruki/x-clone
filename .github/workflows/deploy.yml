@@ -37,13 +37,13 @@ jobs:
           VITE_BASE: /${{ github.event.repository.name }}/
         run: npm run build
 
-      # AI英会話 app, served at https://<user>.github.io/<repo>/eikaiwa/
+      # AI英会話アプリ：https://<user>.github.io/<repo>/eikaiwa/ に公開
       - name: Build eikaiwa
         working-directory: eikaiwa
         env:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
-          # Optional: Stripe Payment Link for the Pro plan (repository variable, not a secret)
+          # 任意：Pro プランの Stripe 支払いリンク（シークレットではなくリポジトリ変数）
           VITE_UPGRADE_URL: ${{ vars.VITE_UPGRADE_URL }}
           VITE_BASE: /${{ github.event.repository.name }}/eikaiwa/
         run: |

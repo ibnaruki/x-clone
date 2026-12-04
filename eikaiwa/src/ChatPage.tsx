@@ -4,9 +4,9 @@ import { canListen, listen, speak } from './lib/speech';
 import { SCENARIOS, type Level, type ScenarioId } from './lib/scenarios';
 import { QuotaError, sendChat, type ChatResult, type Turn } from './lib/api';
 
-type Msg = Turn & { correction?: string | null; explanation_ja?: string | null };
+type Msg = Turn & { correction?: string | null; explanation_ja?: string | null; reply_ja?: string; hint_en?: string };
 
-// Only the most recent turns are sent: caps tokens (= cost) per message.
+// 送るのは直近の会話だけ：1通あたりのトークン（＝原価）に上限をかける
 const HISTORY_TURNS = 10;
 const UPGRADE_URL = import.meta.env.VITE_UPGRADE_URL as string | undefined;
 
@@ -21,10 +21,12 @@ export function ChatPage({ userId }: { userId: string }) {
   const [quotaHit, setQuotaHit] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [autoSpeak, setAutoSpeak] = useState(true);
+  const [showJa, setShowJa] = useState(false);
+  const [openJa, setOpenJa] = useState<Record<number, boolean>>({});
   const stopRef = useRef<() => void>(() => {});
   const bottomRef = useRef<HTMLDivElement>(null);
 
-  // Opening line is static: no API call, no cost.
+  // 最初の一言は固定文：APIを呼ばないので0円
   useEffect(() => {
     const opener = SCENARIOS.find((s) => s.id === scenario)!.opener;
     setMessages([{ role: 'assistant', content: opener }]);
@@ -48,7 +50,7 @@ export function ChatPage({ userId }: { userId: string }) {
       setMessages((m) => {
         const copy = [...m];
         copy[copy.length - 1] = { ...copy[copy.length - 1], correction: res.correction, explanation_ja: res.explanation_ja };
-        return [...copy, { role: 'assistant', content: res.reply }];
+        return [...copy, { role: 'assistant', content: res.reply, reply_ja: res.reply_ja, hint_en: res.hint_en }];
       });
       if (autoSpeak) speak(res.reply);
     } catch (e) {
@@ -97,6 +99,9 @@ export function ChatPage({ userId }: { userId: string }) {
         <label className="muted small">
           <input type="checkbox" checked={autoSpeak} onChange={(e) => setAutoSpeak(e.target.checked)} /> 読み上げ
         </label>
+        <label className="muted small">
+          <input type="checkbox" checked={showJa} onChange={(e) => setShowJa(e.target.checked)} /> 和訳を常に表示
+        </label>
         {usage && (
           <span className="muted small">
             本日 {usage.used}/{usage.limit}（{usage.plan === 'pro' ? 'Pro' : '無料'}）
@@ -110,7 +115,18 @@ export function ChatPage({ userId }: { userId: string }) {
           <div key={i} className={`bubble ${m.role}`}>
             <div>{m.content}</div>
             {m.role === 'assistant' && (
-              <button className="link small" onClick={() => speak(m.content, 0.85)}>🔊 ゆっくり再生</button>
+              <div className="tools">
+                <button className="link small" onClick={() => speak(m.content, 0.85)}>🔊 ゆっくり再生</button>
+                {m.reply_ja && (
+                  <button className="link small" onClick={() => setOpenJa((o) => ({ ...o, [i]: !o[i] }))}>
+                    {openJa[i] || showJa ? '和訳を隠す' : '和訳を見る'}
+                  </button>
+                )}
+              </div>
+            )}
+            {m.reply_ja && (openJa[i] || showJa) && <div className="muted small">{m.reply_ja}</div>}
+            {m.hint_en && i === messages.length - 1 && !busy && (
+              <button className="hint" onClick={() => setInput(m.hint_en!)}>💡 返し方の例：{m.hint_en}</button>
             )}
             {m.correction && (
               <div className="correction">

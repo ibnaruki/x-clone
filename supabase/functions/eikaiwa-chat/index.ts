@@ -1,11 +1,11 @@
-// Supabase Edge Function: AI English conversation partner.
-// Deploy:  supabase functions deploy eikaiwa-chat
-// Secrets: supabase secrets set ANTHROPIC_API_KEY=... [CHAT_MODEL=...] [FREE_DAILY_LIMIT=10] [PRO_DAILY_LIMIT=200]
+// Supabase Edge Function：AI英会話の会話相手
+// デプロイ： supabase functions deploy eikaiwa-chat
+// 設定　　： supabase secrets set ANTHROPIC_API_KEY=... [CHAT_MODEL=...] [FREE_DAILY_LIMIT=10] [PRO_DAILY_LIMIT=200]
 //
-// Cost controls (all enforced server-side, so the browser cannot bypass them):
-//   - Daily message quota per user (free / pro), checked BEFORE calling the model
-//   - History trimmed to the last MAX_TURNS, each message capped at MAX_CHARS
-//   - Short replies (max_tokens) and low effort: a conversation reply needs little reasoning
+// 原価を抑える仕組み（すべてサーバー側で強制するので、ブラウザからは回避できない）：
+//   - 1日の回数上限（無料 / Pro）を、AIを呼ぶ「前」にチェック
+//   - 送る履歴は直近 MAX_TURNS 件まで、1通 MAX_CHARS 文字まで
+//   - 返答は短く、effort は low（会話の返事に深い推論はいらない）
 import Anthropic from 'npm:@anthropic-ai/sdk';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
@@ -15,10 +15,10 @@ const PRO_DAILY_LIMIT = Number(Deno.env.get('PRO_DAILY_LIMIT') ?? 200);
 const MAX_TURNS = 10;
 const MAX_CHARS = 500;
 
-// Server-side fallback on refusals is available for these models only.
+// AIが回答を断ったときの自動切り替え（サーバー側）は、このモデルでのみ使える
 const FALLBACK_MODELS = new Set(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2']);
 
-const anthropic = new Anthropic(); // reads ANTHROPIC_API_KEY
+const anthropic = new Anthropic(); // ANTHROPIC_API_KEY を読み込む
 const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
 
 const cors = {
@@ -41,12 +41,14 @@ const LEVELS: Record<string, string> = {
   advanced: 'Use natural, idiomatic native-level English (CEFR C1+), including common phrasal verbs.',
 };
 
-// Stable system prompt (scenario/level appended after) so the prefix stays identical across requests.
+// 指示文の共通部分は毎回同じ文字列にする（場面・レベルは後ろに付け足す）
 const BASE_SYSTEM = `You are an English conversation partner for Japanese learners.
 Stay in the role-play scenario. Keep each reply to 1-3 short sentences and usually end with a question so the learner keeps talking.
 Also check the learner's LAST message for grammar or unnatural phrasing:
 - If it has a mistake or sounds unnatural, set "correction" to a natural corrected version and "explanation_ja" to a one-sentence explanation in Japanese.
 - If it is fine, set both to null. Do not correct punctuation or capitalization only (it is often speech-to-text).
+Set "reply_ja" to a natural Japanese translation of your reply.
+Set "hint_en" to one short example answer the learner could say next, at their level.
 Never break character to lecture inside "reply".`;
 
 const OUTPUT_SCHEMA = {
@@ -55,8 +57,10 @@ const OUTPUT_SCHEMA = {
     reply: { type: 'string' },
     correction: { type: ['string', 'null'] },
     explanation_ja: { type: ['string', 'null'] },
+    reply_ja: { type: 'string' },
+    hint_en: { type: 'string' },
   },
-  required: ['reply', 'correction', 'explanation_ja'],
+  required: ['reply', 'correction', 'explanation_ja', 'reply_ja', 'hint_en'],
   additionalProperties: false,
 };
 
@@ -68,13 +72,13 @@ Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   if (req.method !== 'POST') return json({ error: 'method not allowed' }, 405);
 
-  // 1) Authenticate the caller from their Supabase JWT.
+  // 1) ログイン中のユーザーか確認（Supabase のトークンで認証）
   const token = (req.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '');
   const { data: userData, error: authError } = await admin.auth.getUser(token);
   if (authError || !userData.user) return json({ error: 'unauthorized' }, 401);
   const userId = userData.user.id;
 
-  // 2) Validate input.
+  // 2) 入力のチェック
   let body: { scenario?: string; level?: string; history?: { role: string; content: string }[] };
   try {
     body = await req.json();
@@ -87,11 +91,11 @@ Deno.serve(async (req) => {
     .filter((t) => (t.role === 'user' || t.role === 'assistant') && typeof t.content === 'string' && t.content.trim())
     .slice(-MAX_TURNS)
     .map((t) => ({ role: t.role as 'user' | 'assistant', content: t.content.slice(0, MAX_CHARS) }));
-  // The API requires the first message to be from the user; the opener is an assistant line, so add a stub turn.
+  // 最初のメッセージはユーザー側である必要がある。最初の一言はAI側なので、手前に短いユーザー発言を足す
   if (history.length && history[0].role !== 'user') history.unshift({ role: 'user', content: '(Start the conversation.)' });
   if (!history.length || history[history.length - 1].role !== 'user') return json({ error: 'last message must be user' }, 400);
 
-  // 3) Enforce the daily quota before spending anything.
+  // 3) お金がかかる前に、1日の回数上限をチェック
   const { data: sub } = await admin.from('eikaiwa_subscriptions').select('plan, current_period_end').eq('user_id', userId).maybeSingle();
   const isPro = sub?.plan === 'pro' && (!sub.current_period_end || new Date(sub.current_period_end) > new Date());
   const plan = isPro ? 'pro' : 'free';
@@ -101,12 +105,12 @@ Deno.serve(async (req) => {
   if (used === -1) return json({ error: 'daily limit reached', usage: { used: limit, limit, plan } }, 429);
   const usage = { used: used as number, limit, plan };
 
-  // 4) Call Claude.
+  // 4) Claude を呼ぶ
   const useFallback = FALLBACK_MODELS.has(MODEL);
   try {
     const response = await anthropic.beta.messages.create({
       model: MODEL,
-      max_tokens: 2000, // replies are short; headroom covers low-effort thinking
+      max_tokens: 2000, // 返答は短い。余裕分は low effort の思考用
       ...(useFallback ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const } : {}),
       output_config: {
         effort: 'low',
@@ -120,13 +124,13 @@ Deno.serve(async (req) => {
     });
 
     if (response.stop_reason === 'refusal') {
-      return json({ reply: "Sorry, let's talk about something else. What else is on your mind?", correction: null, explanation_ja: null, usage });
+      return json({ reply: "Sorry, let's talk about something else. What else is on your mind?", reply_ja: 'ごめんなさい、別の話をしましょう。ほかに何か話したいことはありますか？', hint_en: "Sure! Let's talk about my weekend.", correction: null, explanation_ja: null, usage });
     }
     const text = response.content.find((b) => b.type === 'text');
     if (!text || text.type !== 'text') throw new Error('no text block');
-    const parsed = JSON.parse(text.text) as { reply: string; correction: string | null; explanation_ja: string | null };
+    const parsed = JSON.parse(text.text) as { reply: string; reply_ja: string; hint_en: string; correction: string | null; explanation_ja: string | null };
 
-    // Fire-and-forget cost log for margin tracking (never blocks the reply).
+    // 利益率を追うための原価ログ（返答は待たせない）
     admin.from('eikaiwa_usage_log').insert({
       user_id: userId,
       model: response.model,
@@ -137,7 +141,7 @@ Deno.serve(async (req) => {
 
     return json({ ...parsed, usage });
   } catch (e) {
-    // Refund the quota slot when the model call fails, so users are not charged for errors.
+    // AIの呼び出しに失敗したら回数を戻す（エラーで回数を減らさない）
     await admin.rpc('eikaiwa_refund', { p_user: userId });
     if (e instanceof Anthropic.RateLimitError) return json({ error: 'busy, retry shortly' }, 503);
     if (e instanceof Anthropic.APIError) return json({ error: `upstream ${e.status}` }, 502);

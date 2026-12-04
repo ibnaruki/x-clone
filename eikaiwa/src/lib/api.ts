@@ -5,6 +5,8 @@ export type Turn = { role: 'user' | 'assistant'; content: string };
 
 export type ChatResult = {
   reply: string;
+  reply_ja: string;
+  hint_en: string;
   correction: string | null;
   explanation_ja: string | null;
   usage: { used: number; limit: number; plan: string };

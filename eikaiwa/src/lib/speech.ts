@@ -1,5 +1,5 @@
-// Free, in-browser speech: Web Speech API (no server STT/TTS cost).
-// Recognition works in Chrome / Edge / Safari. Firefox falls back to typing.
+// ブラウザ内蔵の音声機能（Web Speech API）：サーバーの音声認識・読み上げ費用が0円
+// 音声認識は Chrome / Edge / Safari で動く。Firefox は文字入力のみ
 
 type Recognition = {
   lang: string;

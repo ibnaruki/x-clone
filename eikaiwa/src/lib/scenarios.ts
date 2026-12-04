@@ -1,4 +1,4 @@
-// Keep ids in sync with supabase/functions/eikaiwa-chat/index.ts
+// id は supabase/functions/eikaiwa-chat/index.ts と一致させること
 export const SCENARIOS = [
   { id: 'free', label: '自由会話', opener: "Hi! How's your day going?" },
   { id: 'cafe', label: 'カフェで注文', opener: 'Hi there, welcome in! What can I get started for you today?' },
