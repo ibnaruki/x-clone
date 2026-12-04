@@ -37,6 +37,21 @@ jobs:
           VITE_BASE: /${{ github.event.repository.name }}/
         run: npm run build
 
+      # AI英会話 app, served at https://<user>.github.io/<repo>/eikaiwa/
+      - name: Build eikaiwa
+        working-directory: eikaiwa
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          # Optional: Stripe Payment Link for the Pro plan (repository variable, not a secret)
+          VITE_UPGRADE_URL: ${{ vars.VITE_UPGRADE_URL }}
+          VITE_BASE: /${{ github.event.repository.name }}/eikaiwa/
+        run: |
+          npm ci
+          npm run build
+          mkdir -p ../dist/eikaiwa
+          cp -r dist/* ../dist/eikaiwa/
+
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
